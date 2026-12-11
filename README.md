@@ -57,7 +57,7 @@ See the [nunjucks LICENSE file](https://github.com/mozilla/nunjucks/blob/main/LI
 | `argocd_username` | ArgoCD username (used if token not provided) | ❌ No | — |
 | `argocd_password` | ArgoCD password (used if token not provided) | ❌ No | — |
 | `insecure_argo` | Set to `true` to skip SSL verification (`curl -k`) | ❌ No | `false` |
-| `argocd_ca_cert` | Base64 or plain text CA certificate | ❌ No | — |
+| `argocd_ca_cert` | The public certificate (PEM text) of the authority that signed Argo CD's certificate. Leave empty when Argo CD has a public certificate (Let's Encrypt): it is then checked against the runner's trusted authorities. Give it for a private authority, such as mkcert's on a local cluster. It is used when it is the authority that signed Argo CD's certificate; when it is not, the runner's trusted authorities are used instead, so the same value can stay set for clusters with a public certificate. The certificate is always verified. | ❌ No | — |
 | `namespace` | Kubernetes namespace for applications | ✅ Yes | — |
 | `cd_repo` | Git repo containing the ArgoCD application manifests | ✅ Yes | — |
 | `cd_path_rel` | Relative path inside the CD repo where app files are located (e.g. `<cluster>/<namespace>`) | ✅ Yes | — |

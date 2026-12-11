@@ -123,12 +123,16 @@ runs:
           exit 1
         fi
 
-    - name: Debug ARGOCD_CA_CERT presence
+    # No CA certificate is the normal case, not an error: Argo CD's certificate
+    # is then checked against the runner's own trusted authorities, which is
+    # right for a public certificate (Let's Encrypt). A CA certificate is for
+    # a private authority, such as mkcert's on a local cluster.
+    - name: Report how Argo CD's certificate is checked
       run: |
-        if [ -z "${ARGOCD_CA_CERT}" ]; then
-          echo "❌ ARGOCD_CA_CERT is not set"
+        if [ -z "${ARGOCD_CA_CERT//[[:space:]]/}" ]; then
+          echo "ℹ️ No ARGOCD_CA_CERT: Argo CD's certificate is checked against the runner's trusted authorities (a public certificate)."
         else
-          echo "✅ ARGOCD_CA_CERT is set (length: ${#ARGOCD_CA_CERT})"
+          echo "✅ ARGOCD_CA_CERT is set (length: ${#ARGOCD_CA_CERT}): used if it signed Argo CD's certificate, otherwise the runner's trusted authorities are."
         fi
       shell: bash
       env:
@@ -162,12 +166,45 @@ runs:
           if (String(process.env.INSECURE_ARGO) === "true") {
             curlSslFlags = "-k";
             core.warning("⚠️ Using insecure connection (curl -k).");
-          } else if (process.env.ARGOCD_CA_CERT) {
-            let cert = process.env.ARGOCD_CA_CERT;
+          } else if ((process.env.ARGOCD_CA_CERT || '').trim()) {
+            // A CA certificate was given: trust it, and only it.
+            let cert = process.env.ARGOCD_CA_CERT.trim();
             if (cert.includes('\\n')) cert = cert.replace(/\\n/g, '\n');
-            fs.writeFileSync('/tmp/argocd-ca.crt', cert);
-            curlSslFlags = "--cacert /tmp/argocd-ca.crt";
-            core.info("✅ Using provided CA cert with curl.");
+            if (!cert.includes('-----BEGIN CERTIFICATE-----')) {
+              core.setFailed("❌ argocd_ca_cert is not a PEM certificate (no '-----BEGIN CERTIFICATE-----' line). Give the authority's public certificate, or leave it empty for a public certificate.");
+              return;
+            }
+            fs.writeFileSync('/tmp/argocd-ca.crt', cert + '\n');
+
+            // Use the given authority only when it is the one that signed
+            // Argo CD's certificate. When it is not, fall back to the runner's
+            // trusted authorities, so one secret can stay set for clusters
+            // with a public certificate too. Either way the certificate is
+            // verified; nothing here turns verification off.
+            // curl exit codes: 60 = the certificate was not signed by a
+            // trusted authority, 77 = the CA file could not be read.
+            const probe = (flags) => {
+              try {
+                execSync(`curl -s -o /dev/null --connect-timeout 15 --max-time 30 ${flags} "${argocdUrl}/api/version"`, { stdio: 'ignore' });
+                return 0;
+              } catch (e) { return typeof e.status === 'number' ? e.status : -1; }
+            };
+            const withCa = probe("--cacert /tmp/argocd-ca.crt");
+            if (withCa !== 60 && withCa !== 77) {
+              // It matches, or the failure is not about the certificate
+              // (no route, no DNS): keep the given CA; the calls below report
+              // a connection problem as before.
+              curlSslFlags = "--cacert /tmp/argocd-ca.crt";
+              core.info("✅ Using the given CA certificate with curl.");
+            } else if (probe("") === 0) {
+              core.info("ℹ️ The given CA certificate did not sign Argo CD's certificate, and the runner's trusted authorities accept it: using those (a public certificate).");
+            } else {
+              core.setFailed("❌ Argo CD's certificate is signed neither by the given CA certificate (argocd_ca_cert) nor by an authority the runner trusts. Give the right authority's public certificate.");
+              return;
+            }
+          } else {
+            // None given: curl's default, the runner's trusted authorities.
+            core.info("ℹ️ No CA certificate given: assuming Argo CD has a public certificate.");
           }
 
           let finalToken = process.env.TOKEN;
